@@ -77,6 +77,13 @@ class Record:
 
 
 @dataclass(frozen=True)
+class DeleteReport:
+    deleted: tuple[int, ...]  # records removed, including summaries removed by cascade
+    restored: tuple[int, ...]  # archived sources made live again because their only summary was removed
+    degraded: tuple[int, ...]  # surviving summaries that lost a source (cascade=False only)
+
+
+@dataclass(frozen=True)
 class Hit:
     record: Record
     score: float
@@ -273,13 +280,95 @@ class MemoryStore:
             stack.extend(k["id"] for k in reversed(kids))
         return sorted(out, key=lambda r: r.id)
 
+    def delete(self, tenant: str, rid: int, *, session: str | None = None, cascade: bool = True) -> DeleteReport:
+        """Remove one record, with provenance-safe semantics.
+
+        cascade=True (erasure): every summary derived from the record, at any depth, is removed too, because it may embed the
+        erased content. Their other sources become live again unless another surviving summary still covers them.
+        cascade=False: summaries derived from the record survive, the provenance link is dropped, and each is counted in
+        `lost_sources` so a reader can tell its text may reflect data that no longer exists. Deleting a summary itself removes
+        only the summary and restores its sources. The record must be visible from (tenant, session); cascades may remove
+        summaries in other sessions of the same tenant, never in another tenant.
+        """
+        self.get(tenant, rid, session=session)
+        c = self._tx()
+        try:
+            report = self._delete_ids(c, tenant, {rid}, cascade)
+            c.execute("COMMIT")
+            return report
+        except BaseException:
+            c.execute("ROLLBACK")
+            raise
+
+    def erase_session(self, tenant: str, session: str) -> DeleteReport:
+        """Remove every record of one session. Tenant level records and other sessions are untouched, except that tenant level
+        sources archived by this session's summaries become live again."""
+        _check("tenant", tenant)
+        _check("session", session)
+        c = self._tx()
+        try:
+            ids = {r[0] for r in c.execute("SELECT id FROM memory WHERE tenant=? AND session=?", (tenant, session))}
+            report = self._delete_ids(c, tenant, ids, cascade=True)
+            c.execute("COMMIT")
+            return report
+        except BaseException:
+            c.execute("ROLLBACK")
+            raise
+
+    def purge_tenant(self, tenant: str) -> DeleteReport:
+        _check("tenant", tenant)
+        c = self._tx()
+        try:
+            ids = {r[0] for r in c.execute("SELECT id FROM memory WHERE tenant=?", (tenant,))}
+            report = self._delete_ids(c, tenant, ids, cascade=True)
+            c.execute("COMMIT")
+            return report
+        except BaseException:
+            c.execute("ROLLBACK")
+            raise
+
+    def _delete_ids(self, c: sqlite3.Connection, tenant: str, ids: set[int], cascade: bool) -> DeleteReport:
+        doomed = set(ids)
+        degraded: set[int] = set()
+        if cascade:
+            frontier = set(doomed)
+            while frontier:
+                marks = ",".join("?" * len(frontier))
+                up = {r[0] for r in c.execute(f"SELECT DISTINCT summary_id FROM provenance WHERE source_id IN ({marks})", list(frontier))}
+                frontier = up - doomed
+                doomed |= up
+        else:
+            marks = ",".join("?" * len(doomed))
+            for sid, n in c.execute(f"SELECT summary_id, COUNT(*) FROM provenance WHERE source_id IN ({marks}) GROUP BY summary_id", list(doomed)).fetchall():
+                if sid not in doomed:
+                    c.execute("UPDATE memory SET lost_sources=lost_sources+?, version=version+1 WHERE id=?", (n, sid))
+                    degraded.add(sid)
+        if not doomed:
+            return DeleteReport((), (), ())
+        marks = ",".join("?" * len(doomed))
+        args = list(doomed)
+        # Every doomed row must belong to this tenant: provenance never crosses tenants, and this is checked, not assumed.
+        foreign = c.execute(f"SELECT COUNT(*) FROM memory WHERE id IN ({marks}) AND tenant<>?", [*args, tenant]).fetchone()[0]
+        if foreign:
+            raise IsolationError("deletion would cross a tenant boundary")
+        sources_of_doomed = {r[0] for r in c.execute(f"SELECT DISTINCT source_id FROM provenance WHERE summary_id IN ({marks})", args)} - doomed
+        c.execute(f"DELETE FROM provenance WHERE summary_id IN ({marks}) OR source_id IN ({marks})", args + args)
+        self._fault("after_provenance_delete")
+        c.execute(f"DELETE FROM memory WHERE id IN ({marks})", args)
+        restored = []
+        for sid in sorted(sources_of_doomed):
+            covered = c.execute("SELECT 1 FROM provenance WHERE source_id=?", (sid,)).fetchone()
+            if not covered and c.execute("UPDATE memory SET archived=0, version=version+1 WHERE id=? AND archived=1", (sid,)).rowcount:
+                restored.append(sid)
+        return DeleteReport(tuple(sorted(doomed)), tuple(restored), tuple(sorted(degraded)))
+
     def check_integrity(self) -> list[str]:
         """Invariants that must hold after any interleaving or crash. Returns violations; empty means consistent."""
         q = self._conn().execute
         bad: list[str] = []
         for r in q("SELECT m.id FROM memory m WHERE m.archived=1 AND NOT EXISTS (SELECT 1 FROM provenance p WHERE p.source_id=m.id)"):
             bad.append(f"archived record {r[0]} has no summary")
-        for r in q("SELECT m.id FROM memory m WHERE m.kind='summary' AND NOT EXISTS (SELECT 1 FROM provenance p WHERE p.summary_id=m.id)"):
+        for r in q("SELECT m.id FROM memory m WHERE m.kind='summary' AND m.lost_sources=0 AND NOT EXISTS (SELECT 1 FROM provenance p WHERE p.summary_id=m.id)"):
             bad.append(f"summary {r[0]} has no sources")
         for r in q("SELECT p.summary_id, p.source_id FROM provenance p JOIN memory a ON a.id=p.summary_id JOIN memory b ON b.id=p.source_id "
                    "WHERE a.tenant<>b.tenant OR (b.session IS NOT NULL AND a.session IS NOT b.session)"):
