@@ -81,7 +81,7 @@ def allocate_exact(items: Sequence[Item], budget: int) -> Allocation:
 def _frontier(it: Item) -> list[Option]:
     """Options on the upper convex hull of (tokens, value), cheapest first, dominated ones removed."""
     opts = sorted({(o.tokens, o.value): o for o in it.options}.values(), key=lambda o: (o.tokens, -o.value))
-    pareto: list[Option] = []
+    pareto: list[Option] = [Option("", 0, 0.0)]  # omission is always available and anchors the hull at the origin
     for o in opts:
         if not pareto or o.value > pareto[-1].value:
             pareto.append(o)
@@ -94,7 +94,7 @@ def _frontier(it: Item) -> list[Option]:
             else:
                 break
         hull.append(o)
-    return hull
+    return hull[1:]  # drop the origin anchor; upgrades below are measured from it
 
 
 def _upgrades(items: Sequence[Item]) -> list[tuple[float, str, Option, Option | None]]:

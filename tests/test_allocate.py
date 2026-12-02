@@ -68,3 +68,22 @@ def test_validation():
         allocate_exact([Item("a", ()), Item("a", ())], 5)
     with pytest.raises(ValueError):
         allocate_exact([Item("a", (Option("x", -1, 1.0),))], 5)
+
+
+def test_greedy_hull_includes_omission_so_a_poor_stub_does_not_block_a_good_full():
+    # Regression: the hull started at the cheapest option, not at "omit". A stub with a low density followed by a full
+    # option with a high marginal density was applied out of order and skipped, leaving the budget unused.
+    items = [Item("a", (Option("stub", 10, 1.0), Option("full", 20, 10.0)))]
+    assert allocate_greedy(items, 20).choice["a"].label == "full"
+    assert allocate_greedy(items, 20).value == 10.0
+    assert lp_bound(items, 20) == pytest.approx(10.0)
+
+
+def test_greedy_stays_close_to_the_lp_bound_on_many_small_items():
+    rng = random.Random(3)
+    for _ in range(50):
+        items = rand_items(rng, 60, maxtok=40)
+        budget = 400
+        g, lp = allocate_greedy(items, budget), lp_bound(items, budget)
+        biggest = max((o.value for it in items for o in it.options), default=0.0)
+        assert lp - g.value <= 2 * biggest + 1e-9  # standard bound: at most the fractional item plus one leftover

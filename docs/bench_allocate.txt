@@ -1,0 +1,7 @@
+loadavg (1.30908203125, 0.4697265625, 0.1708984375)
+n=20  budget=20% of full | greedy below exact in 23/30, mean gap 1.7912%, max gap 7.1823% | LP bound above exact by mean 1.6255% | exact 9.5 ms, greedy 0.09 ms
+n=20  budget=50% of full | greedy below exact in 21/30, mean gap 0.6630%, max gap 2.5609% | LP bound above exact by mean 0.7240% | exact 23.0 ms, greedy 0.09 ms
+n=40  budget=30% of full | greedy below exact in 26/30, mean gap 0.3635%, max gap 1.2604% | LP bound above exact by mean 0.3108% | exact 33.3 ms, greedy 0.16 ms
+n=40  budget=60% of full | greedy below exact in 22/30, mean gap 0.2199%, max gap 0.7616% | LP bound above exact by mean 0.2078% | exact 62.8 ms, greedy 0.17 ms
+n=80  budget=30% of full | greedy below exact in 25/30, mean gap 0.0963%, max gap 0.4733% | LP bound above exact by mean 0.0918% | exact 113.7 ms, greedy 0.45 ms
+uptime at record time: 09:48:43 up 4 min,  0 user,  load average: 1.76, 0.63, 0.23
