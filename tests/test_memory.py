@@ -274,3 +274,57 @@ def test_cli_roundtrip_and_isolation_exit_code(tmp_path, capsys):
     assert main(["memory", "--db", db, "--tenant", "a", "show", str(sid)]) == 0
     assert f"source {first}" in capsys.readouterr().out
     assert main(["memory", "--db", db, "--tenant", "b", "show", str(sid)]) == 3
+
+
+def test_extractive_summary_dedupes_and_respects_the_limit():
+    from context_engine.memory import extractive_summary
+    from context_engine.tokens import estimate_tokens
+
+    out = extractive_summary(["Refunds take 30 days. Contact billing.", "refunds take 30 days. Include the order id."], max_tokens=1000)
+    assert out == "Refunds take 30 days. Contact billing. Include the order id."
+    assert estimate_tokens(extractive_summary(["One sentence here. Another one follows. A third one."] * 3, max_tokens=8)) <= 8
+    assert extractive_summary([]) == ""
+
+
+def test_integrity_check_passes_after_concurrent_compressions(tmp_path):
+    s = MemoryStore(tmp_path / "i.db")
+    from context_engine.memory import extractive_summary
+
+    def worker(w):
+        tenant = f"t{w % 3}"
+        for round_ in range(6):
+            ids = [s.put(tenant, f"fact {w} {round_} {i}. shared line.", session=f"s{w}") for i in range(3)]
+            s.compress(tenant, ids, extractive_summary, session=f"s{w}")
+
+    ts = [threading.Thread(target=worker, args=(w,)) for w in range(6)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert s.check_integrity() == []
+    for w in range(6):
+        live = s.visible(f"t{w % 3}", session=f"s{w}")
+        assert len(live) == 6 and all(r.kind == "summary" for r in live)
+        assert all(len(s.expand(f"t{w % 3}", r.id, session=f"s{w}")) == 3 for r in live)
+    s.close()
+
+
+def test_integrity_check_detects_planted_corruption(tmp_path):
+    s = MemoryStore(tmp_path / "d.db")
+    a, b = s.put("t", "one"), s.put("t", "two")
+    s.compress("t", [a, b], lambda t: "x")
+    assert s.check_integrity() == []
+    s._conn().execute("DELETE FROM provenance")
+    problems = s.check_integrity()
+    assert any("archived record" in p for p in problems) and any("has no sources" in p for p in problems)
+    s.close()
+
+
+def test_multiprocess_writers_do_not_collide(tmp_path):
+    db = tmp_path / "mp.db"
+    MemoryStore(db).close()
+    code = ("import sys; sys.path.insert(0, %r)\nfrom context_engine.memory import MemoryStore\ns = MemoryStore(%r)\n"
+            "for i in range(60): s.put('t', 'p%%s r%%d' %% (sys.argv[1], i))\n") % (os.getcwd(), str(db))
+    procs = [subprocess.Popen([sys.executable, "-I", "-c", code, str(n)]) for n in range(4)]
+    assert all(p.wait(timeout=120) == 0 for p in procs)
+    s = MemoryStore(db)
+    assert len(s.visible("t")) == 240 and s.check_integrity() == []
+    s.close()

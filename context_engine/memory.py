@@ -236,6 +236,21 @@ class MemoryStore:
             stack.extend(k["id"] for k in reversed(kids))
         return sorted(out, key=lambda r: r.id)
 
+    def check_integrity(self) -> list[str]:
+        """Invariants that must hold after any interleaving or crash. Returns violations; empty means consistent."""
+        q = self._conn().execute
+        bad: list[str] = []
+        for r in q("SELECT m.id FROM memory m WHERE m.archived=1 AND NOT EXISTS (SELECT 1 FROM provenance p WHERE p.source_id=m.id)"):
+            bad.append(f"archived record {r[0]} has no summary")
+        for r in q("SELECT m.id FROM memory m WHERE m.kind='summary' AND NOT EXISTS (SELECT 1 FROM provenance p WHERE p.summary_id=m.id)"):
+            bad.append(f"summary {r[0]} has no sources")
+        for r in q("SELECT p.summary_id, p.source_id FROM provenance p JOIN memory a ON a.id=p.summary_id JOIN memory b ON b.id=p.source_id "
+                   "WHERE a.tenant<>b.tenant OR (b.session IS NOT NULL AND a.session IS NOT b.session)"):
+            bad.append(f"provenance {r[0]}<-{r[1]} crosses a scope")
+        for r in q("SELECT m.id FROM memory m WHERE m.kind='raw' AND EXISTS (SELECT 1 FROM provenance p WHERE p.summary_id=m.id)"):
+            bad.append(f"raw record {r[0]} has sources")
+        return bad
+
     # reads
 
     def visible(self, tenant: str, *, session: str | None = None, include_archived: bool = False) -> list[Record]:
@@ -300,3 +315,26 @@ class BuiltContext:
 
     def text(self, separator: str = "\n\n") -> str:
         return separator.join(t for _r, _l, t in self.parts)
+
+
+def extractive_summary(texts: Sequence[str], max_tokens: int = 120) -> str:
+    """A deterministic summariser: unique sentences in first-seen order, cut at the token limit.
+
+    It adds no words of its own, so every sentence in the summary can be traced to a source record, which `MemoryStore.compress`
+    then links through the provenance table.
+    """
+    from .text import split_sentences
+
+    seen: set[str] = set()
+    out: list[str] = []
+    used = 0
+    for t in texts:
+        for sentence in split_sentences(t):
+            key = " ".join(sentence.lower().split()).rstrip(".!?")
+            cost = estimate_tokens(sentence)
+            if key in seen or used + cost > max_tokens:
+                continue
+            seen.add(key)
+            out.append(sentence)
+            used += cost
+    return " ".join(out)
