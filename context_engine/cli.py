@@ -52,6 +52,28 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("count", help="estimate tokens in a text file (or - for stdin)")
     p.add_argument("file")
+
+    p = sub.add_parser("memory", help="durable tenant-isolated memory: put, search, context, compress, show")
+    p.add_argument("--db", required=True, help="SQLite database file")
+    p.add_argument("--tenant", required=True)
+    p.add_argument("--session")
+    msub = p.add_subparsers(dest="memory_command", required=True)
+    m = msub.add_parser("put")
+    m.add_argument("text")
+    m.add_argument("--importance", type=float, default=1.0)
+    m = msub.add_parser("search")
+    m.add_argument("query")
+    m.add_argument("--half-life", type=float, default=86400.0, help="seconds")
+    m.add_argument("--limit", type=int, default=10)
+    m = msub.add_parser("context", help="allocate a token budget across memories (exact multiple-choice knapsack)")
+    m.add_argument("query")
+    m.add_argument("--budget", type=int, required=True)
+    m.add_argument("--half-life", type=float, default=86400.0)
+    m.add_argument("--greedy", action="store_true")
+    m = msub.add_parser("compress", help="merge records into one summary (joined text), keeping provenance")
+    m.add_argument("ids", nargs="+", type=int)
+    m = msub.add_parser("show", help="show a record and, for a summary, its original sources")
+    m.add_argument("id", type=int)
     return parser
 
 
@@ -122,10 +144,41 @@ def _cmd_count(a: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_memory(a: argparse.Namespace) -> int:
+    from .memory import MemoryStore
+
+    store = MemoryStore(a.db)
+    try:
+        if a.memory_command == "put":
+            print(store.put(a.tenant, a.text, session=a.session, importance=a.importance))
+        elif a.memory_command == "search":
+            for h in store.search(a.tenant, a.query, session=a.session, half_life=a.half_life, limit=a.limit):
+                print(f"{h.record.id}\t{h.score:.4f}\tdecay {h.decay:.3f}\trel {h.relevance:.3f}\t{h.record.text}")
+        elif a.memory_command == "context":
+            ctx = store.build_context(a.tenant, a.query, a.budget, session=a.session, half_life=a.half_life, exact=not a.greedy)
+            print(f"# {ctx.tokens} of {ctx.budget} tokens, value {ctx.allocation.value:.4f}, {len(ctx.parts)} of {ctx.considered} candidates")
+            for rec, label, text in ctx.parts:
+                print(f"[{rec.id} {label}] {text}")
+        elif a.memory_command == "compress":
+            print(store.compress(a.tenant, a.ids, lambda texts: " | ".join(texts), session=a.session))
+        else:
+            rec = store.get(a.tenant, a.id, session=a.session)
+            print(f"{rec.id} {rec.kind} v{rec.version} archived={rec.archived} importance={rec.importance}\n{rec.text}")
+            if rec.kind == "summary":
+                for src in store.expand(a.tenant, rec.id, session=a.session):
+                    print(f"  source {src.id}: {src.text}")
+        return 0
+    except PermissionError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 3
+    finally:
+        store.close()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        return {"pack": _cmd_pack, "compare": _cmd_compare, "dedupe": _cmd_dedupe, "count": _cmd_count}[args.command](args)
+        return {"pack": _cmd_pack, "compare": _cmd_compare, "dedupe": _cmd_dedupe, "count": _cmd_count, "memory": _cmd_memory}[args.command](args)
     except (ChunkFormatError, ValueError, KeyError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
