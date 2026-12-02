@@ -328,3 +328,73 @@ def test_multiprocess_writers_do_not_collide(tmp_path):
     s = MemoryStore(db)
     assert len(s.visible("t")) == 240 and s.check_integrity() == []
     s.close()
+
+
+def _build_shipped_db(tmp_path):
+    """Create a database with the code exactly as committed in ebde625, via git archive, in a separate directory."""
+    old = tmp_path / "old_src"
+    old.mkdir()
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    tar = subprocess.run(["git", "-C", repo, "archive", "ebde625", "context_engine"], capture_output=True, check=True).stdout
+    subprocess.run(["tar", "-x", "-C", str(old)], input=tar, check=True)
+    db = tmp_path / "legacy.db"
+    code = (
+        f"import sys; sys.path.insert(0, {str(old)!r})\n"
+        "from context_engine.memory import MemoryStore\n"
+        f"s = MemoryStore({str(db)!r})\n"
+        "a = s.put('acme', 'tenant fact one', importance=2.0, now=100.0)\n"
+        "b = s.put('acme', 'session fact two', session='s1', now=200.0)\n"
+        "c = s.put('acme', 'session fact three', session='s1', now=300.0)\n"
+        "s.compress('acme', [b, c], lambda t: 'merged ' + ' '.join(t), session='s1', now=400.0)\n"
+        "s.put('globex', 'other tenant', now=500.0)\n"
+    )
+    subprocess.run([sys.executable, "-I", "-c", code], check=True)
+    return db
+
+
+def test_upgrade_from_the_shipped_schema_preserves_data_and_isolation(tmp_path):
+    import sqlite3
+
+    db = _build_shipped_db(tmp_path)
+    raw = sqlite3.connect(db)
+    assert raw.execute("PRAGMA user_version").fetchone()[0] == 0
+    assert "tier" not in [r[1] for r in raw.execute("PRAGMA table_info(memory)")]
+    raw.close()
+    s = MemoryStore(db)
+    assert s.schema_version() >= 2
+    assert [r.text for r in s.visible("acme")] == ["tenant fact one"]
+    live = s.visible("acme", session="s1")
+    assert [r.kind for r in live] == ["raw", "summary"] and live[1].text == "merged session fact two session fact three"
+    assert [r.text for r in s.expand("acme", live[1].id, session="s1")] == ["session fact two", "session fact three"]
+    assert all(r.tier == "working" for r in s.visible("acme", session="s1", include_archived=True))
+    assert [r.text for r in s.visible("globex")] == ["other tenant"]
+    assert s.check_integrity() == []
+    s.put("acme", "written after upgrade")
+    s.close()
+    again = MemoryStore(db)  # reopening is a no-op
+    assert again.schema_version() == s.schema_version() and len(again.visible("acme")) == 2
+    again.close()
+
+
+def test_newer_database_is_refused_and_concurrent_openers_migrate_once(tmp_path):
+    import sqlite3
+
+    db = _build_shipped_db(tmp_path)
+    errors = []
+
+    def opener():
+        try:
+            MemoryStore(db).close()
+        except Exception as exc:  # pragma: no cover
+            errors.append(exc)
+
+    ts = [threading.Thread(target=opener) for _ in range(6)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert errors == []
+    c = sqlite3.connect(db)
+    c.execute("PRAGMA user_version=99")
+    c.commit()
+    c.close()
+    with pytest.raises(RuntimeError):
+        MemoryStore(db)

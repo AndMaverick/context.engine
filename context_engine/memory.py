@@ -23,7 +23,7 @@ from .similarity import overlap
 from .text import truncate_to
 from .tokens import estimate_tokens
 
-SCHEMA = """
+SCHEMA_V1 = """
 CREATE TABLE IF NOT EXISTS memory (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant TEXT NOT NULL,
@@ -42,6 +42,15 @@ CREATE TABLE IF NOT EXISTS provenance (
   PRIMARY KEY (summary_id, source_id)
 );
 """
+
+# Each migration upgrades one version. Version 1 is the schema shipped in ebde625 (it did not set user_version).
+MIGRATIONS: dict[int, str] = {
+    2: """
+ALTER TABLE memory ADD COLUMN tier TEXT NOT NULL DEFAULT 'working';
+ALTER TABLE memory ADD COLUMN lost_sources INTEGER NOT NULL DEFAULT 0;
+""",
+}
+SCHEMA_VERSION = max(MIGRATIONS)
 
 
 class IsolationError(PermissionError):
@@ -63,6 +72,8 @@ class Record:
     version: int
     kind: str
     archived: bool
+    tier: str = "working"
+    lost_sources: int = 0  # sources of a summary that were deleted; the summary's text may still reflect them
 
 
 @dataclass(frozen=True)
@@ -92,8 +103,34 @@ class MemoryStore:
         self.path = str(path)
         self._local = threading.local()
         self._fault = fault or (lambda point: None)  # fault-injection hook, called at named points inside transactions
-        conn = self._conn()
-        conn.executescript(SCHEMA)
+        self._migrate()
+
+    def schema_version(self) -> int:
+        return int(self._conn().execute("PRAGMA user_version").fetchone()[0])
+
+    def _migrate(self) -> None:
+        c = self._conn()
+        c.execute("BEGIN IMMEDIATE")  # serialises concurrent openers; the version is re-read inside the lock
+        try:
+            v = int(c.execute("PRAGMA user_version").fetchone()[0])
+            if v > SCHEMA_VERSION:
+                raise RuntimeError(f"database schema {v} is newer than this code supports ({SCHEMA_VERSION})")
+            if v == 0:
+                has = c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory'").fetchone()
+                if not has:
+                    for stmt in SCHEMA_V1.split(";"):
+                        if stmt.strip():
+                            c.execute(stmt)
+                v = 1  # an unstamped database with the table is the shipped v1 schema
+            for target in range(v + 1, SCHEMA_VERSION + 1):
+                for stmt in MIGRATIONS[target].split(";"):
+                    if stmt.strip():
+                        c.execute(stmt)
+            c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            c.execute("COMMIT")
+        except BaseException:
+            c.execute("ROLLBACK")
+            raise
 
     def _conn(self) -> sqlite3.Connection:
         c = getattr(self._local, "conn", None)
@@ -114,7 +151,7 @@ class MemoryStore:
 
     @staticmethod
     def _rec(r: sqlite3.Row) -> Record:
-        return Record(r["id"], r["tenant"], r["session"], r["text"], r["importance"], r["created"], r["version"], r["kind"], bool(r["archived"]))
+        return Record(r["id"], r["tenant"], r["session"], r["text"], r["importance"], r["created"], r["version"], r["kind"], bool(r["archived"]), r["tier"], r["lost_sources"])
 
     def _tx(self) -> sqlite3.Connection:
         c = self._conn()
