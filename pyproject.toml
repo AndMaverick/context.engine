@@ -8,7 +8,7 @@ version = "0.2.0"
 description = "Pack the best, least redundant context into a fixed token budget and explain every drop: greedy, density and exact knapsack strategies, near-duplicate handling, quotas, truncation, ordering. Dependency-free Python."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = { file = "LICENSE" }
 authors = [{ name = "AndMaverick LLC" }]
 
 [project.scripts]
