@@ -273,7 +273,7 @@ class MemoryStore:
         return hits[:limit]
 
     def build_context(self, tenant: str, query: str, budget: int, *, session: str | None = None, now: float | None = None,
-                      half_life: float = 86400.0, candidates: int = 40, exact: bool = True) -> "BuiltContext":
+                      half_life: float = 86400.0, candidates: int = 40, exact: bool = True) -> BuiltContext:
         """Choose which memories go into a prompt, and at what fidelity, to maximise ranked value under a token budget.
 
         Each candidate offers up to three renderings: full text, a head-truncated stub (a quarter of the full cost, at most

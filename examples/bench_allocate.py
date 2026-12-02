@@ -25,8 +25,12 @@ def main():
         worse = 0
         for _ in range(30):
             items, budget = instance(rng, n, frac)
-            t = time.perf_counter(); e = allocate_exact(items, budget); te.append(time.perf_counter() - t)
-            t = time.perf_counter(); g = allocate_greedy(items, budget); tg.append(time.perf_counter() - t)
+            t = time.perf_counter()
+            e = allocate_exact(items, budget)
+            te.append(time.perf_counter() - t)
+            t = time.perf_counter()
+            g = allocate_greedy(items, budget)
+            tg.append(time.perf_counter() - t)
             lp = lp_bound(items, budget)
             gaps.append((e.value - g.value) / e.value if e.value else 0.0)
             bound_gaps.append((lp - e.value) / lp if lp else 0.0)

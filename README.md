@@ -67,6 +67,24 @@ exit 1
 
 The first table is the point of `compare`: on these eight chunks the top k baseline and plain greedy fill the budget with near copies of the same revenue sentence and cover 1 of the 5 facts in the corpus. Diversity covers 3, at a lower total score, which is the trade it makes.
 
+## Durable memory and budgeted context
+
+`context_engine.memory.MemoryStore` is a SQLite (WAL) memory for context. Records live under a tenant and, optionally, a session. A tenant record is visible to all of that tenant's sessions, a session record only to its own session, and no record is visible across tenants. Every query carries the tenant in its WHERE clause, and a record addressed from the wrong scope fails with the same error as a missing one.
+
+```bash
+bash examples/memory_demo.sh          # the full worked example
+python -m context_engine memory --db mem.db --tenant acme put "Refunds are issued within thirty days." --importance 3
+python -m context_engine memory --db mem.db --tenant acme search "refund policy" --half-life 86400
+python -m context_engine memory --db mem.db --tenant acme context "refund policy" --budget 200
+python -m context_engine memory --db mem.db --tenant acme compress 1 2     # summary, sources archived, provenance kept
+python -m context_engine memory --db mem.db --tenant acme show 3           # a summary and the originals behind it
+```
+
+* Ranking is importance times exponential temporal decay times a lexical relevance term.
+* `build_context` renders each candidate in full, as a short stub, or not at all, and chooses the combination with the highest total value under the token budget. That is a multiple choice knapsack (`context_engine/allocate.py`), solved exactly by dynamic programming. `allocate_greedy` and `lp_bound` give the heuristic and a provable upper bound for comparison.
+* `compress` writes the summary, the provenance rows and the archive flags in one transaction. Sources are never deleted. `expand` follows provenance to the original records, through any depth of summaries.
+* Updates are compare and set (`update(expected_version=...)`) or single statement atomic (`adjust_importance`). `check_integrity()` verifies the invariants after any interleaving or crash.
+
 ## Measured
 
 `python examples/benchmark.py` packs 200 seeded synthetic retrieval corpora (about 160 chunks each, 8 of 40 facts are the ones the question needs, the best documents come back as several nearly identical passages, scores are noisy) into one fifth of their tokens and counts how many of the 8 needed facts are present. The interval is a 95% bootstrap over corpora of the difference from the top k baseline. It takes about three and a half minutes.

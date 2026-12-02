@@ -321,8 +321,8 @@ def test_integrity_check_detects_planted_corruption(tmp_path):
 def test_multiprocess_writers_do_not_collide(tmp_path):
     db = tmp_path / "mp.db"
     MemoryStore(db).close()
-    code = ("import sys; sys.path.insert(0, %r)\nfrom context_engine.memory import MemoryStore\ns = MemoryStore(%r)\n"
-            "for i in range(60): s.put('t', 'p%%s r%%d' %% (sys.argv[1], i))\n") % (os.getcwd(), str(db))
+    code = (f"import sys; sys.path.insert(0, {os.getcwd()!r})\nfrom context_engine.memory import MemoryStore\ns = MemoryStore({str(db)!r})\n"
+            "for i in range(60): s.put('t', f'p{sys.argv[1]} r{i}')\n")
     procs = [subprocess.Popen([sys.executable, "-I", "-c", code, str(n)]) for n in range(4)]
     assert all(p.wait(timeout=120) == 0 for p in procs)
     s = MemoryStore(db)
