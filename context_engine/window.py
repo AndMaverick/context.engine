@@ -67,10 +67,11 @@ class ReplayDrift(RuntimeError):
 
 
 def assemble_window(store: MemoryStore, tenant: str, query: str, budget: int, *, session: str | None = None, now: float,
-                    policy: TenantPolicy | None = None) -> tuple[str, Manifest]:
+                    policy: TenantPolicy | None = None, tier_half_lives: dict[str, float] | None = None) -> tuple[str, Manifest]:
     pol = policy or TenantPolicy()
-    hits = store.search(tenant, query, session=session, now=now, half_life=pol.half_life, limit=pol.max_items)
-    man = Manifest(tenant, session, query, budget, now, json.loads(json.dumps(asdict(pol))), store.schema_version())
+    hits = store.search(tenant, query, session=session, now=now, half_life=pol.half_life, limit=pol.max_items,
+                        tier_half_lives=tier_half_lives)
+    man = Manifest(tenant, session, query, budget, now, json.loads(json.dumps({**asdict(pol), "tier_half_lives": tier_half_lives})), store.schema_version())
     chosen: list[tuple[Record, str, str, float]] = []  # record, rendering, why, score
     free = budget - pol.reserve_tokens
     if free < 0:

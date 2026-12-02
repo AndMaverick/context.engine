@@ -83,6 +83,17 @@ class DeleteReport:
     degraded: tuple[int, ...]  # surviving summaries that lost a source (cascade=False only)
 
 
+TIERS = ("working", "episodic", "long_term")
+
+
+@dataclass(frozen=True)
+class TierRules:
+    working_ttl: float = 86400.0  # a working record older than this moves to episodic
+    promote_importance: float = 4.0  # an episodic record at or above this moves to long_term
+    demote_importance: float = 1.0  # a long_term record below this moves back to episodic
+    half_lives: tuple[tuple[str, float], ...] = (("working", 86400.0), ("episodic", 7 * 86400.0), ("long_term", 365 * 86400.0))
+
+
 @dataclass(frozen=True)
 class Hit:
     record: Record
@@ -362,6 +373,29 @@ class MemoryStore:
                 restored.append(sid)
         return DeleteReport(tuple(sorted(doomed)), tuple(restored), tuple(sorted(degraded)))
 
+    def rebalance(self, tenant: str, now: float, rules: TierRules | None = None) -> dict[str, int]:
+        """Apply tier rules to a tenant's live records in one transaction. Returns counts of moves by kind.
+
+        Order matters and is fixed: demote first, then promote, then age out working records, so a record moves at most one
+        step per call. Archived records keep their tier.
+        """
+        _check("tenant", tenant)
+        r = rules or TierRules()
+        c = self._tx()
+        try:
+            def move(src: str, dst: str, cond: str, arg: float) -> int:
+                return c.execute(f"UPDATE memory SET tier=?, version=version+1 WHERE tenant=? AND archived=0 AND tier=? AND {cond}",
+                                 (dst, tenant, src, arg)).rowcount
+
+            moves = {"demoted": move("long_term", "episodic", "importance < ?", r.demote_importance)}
+            moves["promoted"] = move("episodic", "long_term", "importance >= ?", r.promote_importance)
+            moves["aged"] = move("working", "episodic", "created < ?", now - r.working_ttl)
+            c.execute("COMMIT")
+            return moves
+        except BaseException:
+            c.execute("ROLLBACK")
+            raise
+
     def check_integrity(self) -> list[str]:
         """Invariants that must hold after any interleaving or crash. Returns violations; empty means consistent."""
         q = self._conn().execute
@@ -387,12 +421,12 @@ class MemoryStore:
         return [self._rec(r) for r in rows]
 
     def search(self, tenant: str, query: str, *, session: str | None = None, now: float | None = None,
-               half_life: float = 86400.0, limit: int = 10) -> list[Hit]:
+               half_life: float = 86400.0, limit: int = 10, tier_half_lives: dict[str, float] | None = None) -> list[Hit]:
         """Rank visible, live records by importance x temporal decay x (0.1 + lexical relevance)."""
         t = time.time() if now is None else now
         hits = []
         for r in self.visible(tenant, session=session):
-            d = decay(t - r.created, half_life)
+            d = decay(t - r.created, (tier_half_lives or {}).get(r.tier, half_life))
             rel = overlap(query, r.text)
             hits.append(Hit(r, r.importance * d * (0.1 + rel), d, rel))
         hits.sort(key=lambda h: (-h.score, h.record.id))

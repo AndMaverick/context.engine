@@ -1,0 +1,6 @@
+0 {'flat_recall': 0.1, 'flat_recall_important': 0.133, 'tiered_recall': 0.2, 'tiered_recall_important': 1.0}
+1 {'flat_recall': 0.147, 'flat_recall_important': 0.231, 'tiered_recall': 0.16, 'tiered_recall_important': 0.923}
+2 {'flat_recall': 0.133, 'flat_recall_important': 0.211, 'tiered_recall': 0.127, 'tiered_recall_important': 1.0}
+3 {'flat_recall': 0.12, 'flat_recall_important': 0.182, 'tiered_recall': 0.14, 'tiered_recall_important': 0.955}
+4 {'flat_recall': 0.133, 'flat_recall_important': 0.296, 'tiered_recall': 0.18, 'tiered_recall_important': 1.0}
+load:  09:55:30 up 10 min,  0 user,  load average: 1.44, 1.18, 0.64
